@@ -109,19 +109,73 @@ def _db_root() -> Path:
 
 _DB_ROOT = _db_root()
 
+
+def _db_roots():
+    """Every root a database may be READ from, nearest first; _DB_ROOT alone is
+    the one a download is written to.
+
+    A site keeps the shared databases and a user may hold one of their own, and
+    before this whichever root answered _db_root() was the only copy this tool
+    could see -- so a user who had run `setup-databases` stopped seeing the
+    site's. The umbrella exports the list as BDTOOLS_DB_ROOTS; with nothing
+    exported this is just [_DB_ROOT], which is what it has always been."""
+    raw = os.environ.get("BDTOOLS_DB_ROOTS", "").strip()
+    out, seen = [], set()
+    for part in ([r.strip() for r in raw.split(os.pathsep)] if raw else []) + [str(_DB_ROOT)]:
+        if not part:
+            continue
+        key = os.path.normpath(os.path.abspath(part))
+        if key not in seen:
+            seen.add(key)
+            out.append(Path(part))
+    return out
+
+
+_DB_ROOTS = _db_roots()
+
+# kraken2's hash.k2d in the standard build is about 7 GB. NCAH, 2026-12-10:
+# k2_viral had been unpacked into the folder named k2_standard_08gb, so the file
+# was there at 0.65 GB, kraken2 ran, and almost nothing classified -- which
+# reads as a sample with nothing in it. A copy like that must not be taken as
+# the default when a good one sits in another root. The umbrella grades it the
+# same way (bin/lib/requirements.py min_bytes).
+_KRAKEN_MIN_HASH = 4 * 1024 ** 3
+
+
+def _first_usable_kraken(*paths: str) -> str:
+    """The first Kraken2 DB fit to run on, else the first that is merely there,
+    else "". Keeping the second means a broken DB still reaches Settings, where
+    the checks can say what is wrong with it rather than it reading as unset."""
+    present = ""
+    for path in paths:
+        d = Path(path)
+        try:
+            if not (d / "hash.k2d").is_file():
+                continue
+            if (d / "hash.k2d").stat().st_size >= _KRAKEN_MIN_HASH:
+                return path
+        except OSError:
+            continue
+        present = present or path
+    return present
+
 # Kraken2 DB used for organism detection. Prefer the richer PlusPF DB if it has
 # been installed; fall back to the 8 GB standard DB `setup-databases` fetches.
 # Both are resolved under this machine's db-root, not a fixed site path.
-_KRAKEN_DB_DEFAULT = _first_existing(
-    str(_DB_ROOT / "kraken2" / "k2_standard_pluspf"),
-    str(_DB_ROOT / "kraken2" / "k2_standard_08gb"),
-)
+# PlusPF before the 8 GB standard DB WITHIN each root, so the richer database
+# still wins where both are installed, and roots in order so a user's own copy
+# is preferred over the site's -- unless it is not fit to run on.
+_KRAKEN_DB_DEFAULT = _first_usable_kraken(*[
+    str(root / "kraken2" / name)
+    for root in _DB_ROOTS
+    for name in ("k2_standard_pluspf", "k2_standard_08gb")
+])
 
 # AMRFinderPlus database directory. Empty by default — `amrfinder` finds its
 # own DB via $CONDA_PREFIX/share/amrfinderplus/data/latest when this is unset;
 # set it explicitly only to pin a specific DB version.
 _AMRFINDER_DB_DEFAULT = _first_existing(
-    str(_DB_ROOT / "amrfinderplus" / "latest"),
+    *[str(root / "amrfinderplus" / "latest") for root in _DB_ROOTS]
 )
 
 DEFAULTS: Dict[str, Any] = {
